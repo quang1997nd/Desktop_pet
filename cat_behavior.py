@@ -1,25 +1,40 @@
 import math
 import random
+from dataclasses import replace
 
 from cat_sprites import CatState
+from surface_scanner import DEFAULT_EDGE_THRESHOLD
 
 
 RUN_SPEED = 150
+WALK_SPEED = RUN_SPEED * 0.38
+ZOOM_CHANCE = 0.15
+CHASE_DISTANCE = 250
 DROP_SPEED = 175
 GRAVITY = 1100
 JUMP_SPEED = 780
 MAX_JUMP_DISTANCE = 250
 MAX_JUMP_SPEED_X = 360
 RUN_UP_TIME = 0.24
-FOOT_MARGIN = 22
+FOOT_MARGIN = 22.0
 LAND_TIME = 0.28
+SLEEP_IDLE_TIME = 0.75
+TURN_COOLDOWN = 0.2
+RUN_EASING_TIME = 0.10
+LEDGE_BRAKE_DISTANCE = 30.0
+MIN_LEDGE_SPEED = 25.0
 TAIL_CHANCE = 0.15
 CLIMB_CHANCE = 0.45
 CLIMB_SPEED = 155
 MANTLE_SPEED = 240
 RUN_STATES = (CatState.RUN_LEFT, CatState.RUN_RIGHT)
+WALK_STATES = (CatState.WALK_LEFT, CatState.WALK_RIGHT)
+MOVING_STATES = RUN_STATES + WALK_STATES
 AIR_STATES = (CatState.JUMP_UP, CatState.FALL_DOWN)
 CLIMB_STATES = (CatState.CLIMB_LEFT, CatState.CLIMB_RIGHT)
+EDGE_RECHECK_INTERVAL = 0.1
+# Leave the two capture rows at foot level clear of the pet window.
+EDGE_WINDOW_LIFT = 2
 
 
 def clamp(value, low, high):
@@ -37,11 +52,17 @@ class CatBehavior:
     def __init__(self, desktop, display_size, climb_reach, rng=None):
         self.rng = rng if rng is not None else random.Random()
         self.half_width = display_size[0] / 2
-        self.min_y = display_size[1]
+        self.display_height = float(display_size[1])
+        self.min_y = desktop.area_at(desktop.floor.left, desktop.floor.top)[1] + self.display_height
         self.climb_reach = climb_reach
-        self.x, self.y = desktop.width / 2, desktop.floor.top
+        self.x, self.y = (desktop.floor.left + desktop.floor.right) / 2, float(desktop.floor.top)
         self.support = desktop.floor
+        self.virtual_support = False
+        self.edge_scanner = None
+        self.edge_threshold = DEFAULT_EDGE_THRESHOLD
+        self.edge_recheck = 0.0
         self.direction = 1
+        self.turn_cooldown = 0.0
         self.vx = self.vy = 0.0
         self.air_delay = 0.0
         self.ignored_wall = None
@@ -49,25 +70,40 @@ class CatBehavior:
         self.climb_wall = None
         self.climb_ledge = None
         self.mantling = False
+        self.landed_from_fall = False
+        self.stationary_activity = CatState.CHASE_TAIL
+        self.cursor = None
         self._enter(CatState.IDLE, 1.2)
+
+    @property
+    def edge_window_lift(self):
+        if self.edge_scanner is not None and (self.state == CatState.FALL_DOWN or self.virtual_support):
+            return EDGE_WINDOW_LIFT
+        return 0
 
     def _enter(self, state, duration=0.0):
         self.state, self.age, self.duration = state, 0.0, duration
+        self.pending_sleep = 0.0
 
-    def _walk(self):
+    def _walk(self, *, allow_run=True):
         self.run_up_target = None
-        self._enter(RUN_STATES[self.direction > 0], self.rng.uniform(2.0, 3.5))
+        states = RUN_STATES if allow_run and self.rng.random() < ZOOM_CHANCE else WALK_STATES
+        self._enter(states[self.direction > 0], self.rng.uniform(1.4, 2.0))
 
     def start_drag(self):
         self.support = None
+        self.virtual_support = False
         self.run_up_target = None
         self.vx = self.vy = 0.0
         self._enter(CatState.DRAGGED)
 
     def drag_to(self, x, y, desktop):
-        padding = min(self.half_width, desktop.width / 2)
-        self.x = clamp(x, padding, desktop.width - padding)
-        self.y = clamp(y, self.min_y, desktop.floor.top)
+        _, top, _, bottom = desktop.area_at(x, y)
+        left, right = desktop.horizontal_span(x, y)
+        padding = min(self.half_width, (right - left) / 2)
+        self.min_y = top + self.display_height
+        self.x = clamp(float(x), left + padding, right - padding)
+        self.y = clamp(float(y), self.min_y, float(bottom))
 
     def release(self, desktop):
         for platform in sorted(desktop.platforms, key=lambda item: item.top):
@@ -78,7 +114,9 @@ class CatBehavior:
         self._fly(0, 25)
 
     def step(self, elapsed, desktop):
+        self.min_y = desktop.area_at(self.x, self.y)[1] + self.display_height
         self.age += elapsed
+        self.turn_cooldown = max(0.0, self.turn_cooldown - elapsed)
         if self.state == CatState.DRAGGED:
             return
         if self.state in AIR_STATES:
@@ -89,27 +127,117 @@ class CatBehavior:
             self._step_ground(elapsed, desktop)
 
     def _step_ground(self, elapsed, desktop):
-        platform = desktop.get(self.support.handle)
+        if self.virtual_support:
+            if not self._check_virtual_support(elapsed, desktop):
+                self._fly(self.vx, 25)
+                return
+            platform = self.support
+        elif self.support.handle == 0:
+            platform = desktop.floor_at(self.x, self.y)
+            for direction, crossed in ((-1, self.x < self.support.left), (1, self.x >= self.support.right)):
+                if crossed:
+                    platform = desktop.floor_neighbor(self.support, direction) or platform
+            if platform.top > self.y:
+                self._fly(self.vx, 25)
+                return
+            self.support = platform
+        else:
+            platform = desktop.get(self.support.handle)
         if platform is None or platform.top < self.min_y:
             self._fly(0, 25)
             return
 
         low, high = ledge_limits(platform)
+        if platform.handle == 0 and not self.virtual_support:
+            neighbor = desktop.floor_neighbor(platform, -1)
+            if neighbor:
+                low = ledge_limits(neighbor)[0]
+            neighbor = desktop.floor_neighbor(platform, 1)
+            if neighbor:
+                high = ledge_limits(neighbor)[1]
         self.x = clamp(self.x + platform.left - self.support.left, low, high)
-        self.y = platform.top
+        self.y = float(platform.top)
         self.support = platform
 
-        if self.state in RUN_STATES:
-            self._step_run(elapsed, desktop, low, high)
-        elif self.age >= self.duration:
-            if self.state == CatState.CHASE_TAIL and self.rng.random() < 0.5:
+        if self.cursor is not None and (self.state != CatState.LAND or self.age >= self.duration):
+            self._chase_cursor(elapsed, low, high)
+        elif self.state in MOVING_STATES and self.duration == 0:
+            self._walk()
+        elif self.state in MOVING_STATES:
+            self._step_move(elapsed, desktop, low, high)
+        else:
+            if self.vx:
+                self._ease_ground_speed(0.0, elapsed, low, high)
+            if self.age < self.duration:
+                return
+            if self.state == CatState.SLEEP:
+                self._enter(CatState.IDLE, SLEEP_IDLE_TIME)
+            elif self.pending_sleep:
+                self._enter(CatState.SLEEP, self.pending_sleep)
+            elif self.state == self.stationary_activity and self.rng.random() < 0.5:
                 self._enter(CatState.IDLE, 1.4)
             else:
                 self._walk()
 
-    def _step_run(self, elapsed, desktop, low, high):
-        next_x = self.x + self.direction * RUN_SPEED * elapsed
-        self.x = clamp(next_x, low, high)
+    @staticmethod
+    def _inside_window(desktop, x, y):
+        return any(window.left <= x < window.right and window.top < y < window.bottom
+                   for window in desktop.windows)
+
+    def _check_virtual_support(self, elapsed, desktop):
+        if self.edge_scanner is None:
+            return False
+        self.edge_recheck -= elapsed
+        if self.edge_recheck > 1e-9:
+            return True
+        self.edge_recheck += EDGE_RECHECK_INTERVAL
+        if not self._inside_window(desktop, self.x, self.y):
+            return False
+        return self.edge_scanner(
+            self.x, self.y - EDGE_WINDOW_LIFT, self.half_width * 2,
+            scan_depth=2, threshold=self.edge_threshold,
+        ) == self.y
+
+    def _ease_ground_speed(self, target_vx, elapsed, low, high):
+        blend = -math.expm1(-elapsed / RUN_EASING_TIME)
+        self.vx += (target_vx - self.vx) * blend
+        if abs(self.vx) < 0.5 and target_vx == 0:
+            self.vx = 0.0
+        self.x = clamp(self.x + self.vx * elapsed, low, high)
+
+    def _face(self, direction):
+        if direction != self.direction:
+            self.direction = direction
+            self.turn_cooldown = TURN_COOLDOWN
+
+    def _chase_cursor(self, elapsed, low, high):
+        self.run_up_target = None
+        self.pending_sleep = 0.0
+        mouse_x, mouse_y = self.cursor
+        dx = clamp(mouse_x, low, high) - self.x
+        direction = 1 if dx > 0 else -1
+        if abs(dx) <= 5 or (direction != self.direction and self.turn_cooldown > 0):
+            self._ease_ground_speed(0.0, elapsed, low, high)
+            if self.state != CatState.IDLE:
+                self._enter(CatState.IDLE)
+            return
+
+        self._face(direction)
+        distance = math.hypot(mouse_x - self.x, mouse_y - self.y)
+        states = RUN_STATES if distance > CHASE_DISTANCE else WALK_STATES
+        state = states[direction > 0]
+        if self.state != state:
+            self._enter(state)
+        speed = RUN_SPEED if states == RUN_STATES else WALK_SPEED
+        self._ease_ground_speed(direction * min(speed, abs(dx) * 4), elapsed, low, high)
+
+    def _step_move(self, elapsed, desktop, low, high):
+        states = WALK_STATES if self.state in WALK_STATES else RUN_STATES
+        max_speed = WALK_SPEED if states == WALK_STATES else RUN_SPEED
+        edge = high if self.direction > 0 else low
+        edge_speed = max_speed * abs(edge - self.x) / LEDGE_BRAKE_DISTANCE
+        speed = clamp(edge_speed, MIN_LEDGE_SPEED, max_speed)
+        self._ease_ground_speed(self.direction * speed, elapsed, low, high)
         if self.run_up_target is not None:
             if self.age < self.duration:
                 return
@@ -123,17 +251,22 @@ class CatBehavior:
                 self._walk()
             return
 
-        if next_x <= low or next_x >= high:
+        if self.x == edge:
+            if self.turn_cooldown > 0:
+                return
             if self.support.handle and self.rng.random() < 0.5:
                 self._fly(self.direction * DROP_SPEED, 35, ignore=self.support.handle)
             else:
-                self.direction *= -1
-                self.state = RUN_STATES[self.direction > 0]
+                self._face(-self.direction)
+                self.state = states[self.direction > 0]
             return
-        if self.age < self.duration:
+        if self.age < self.duration or self.turn_cooldown > 0:
             return
         if self.rng.random() < TAIL_CHANCE:
-            self._enter(CatState.CHASE_TAIL, self.rng.uniform(3.0, 5.0))
+            self._enter(self.stationary_activity, self.rng.uniform(3.0, 5.0))
+            return
+        if self.state in RUN_STATES:
+            self._walk(allow_run=False)
             return
 
         targets = [platform for platform in desktop.windows if self._jump_plan(platform) is not None]
@@ -143,13 +276,14 @@ class CatBehavior:
             ))
             goal = clamp(self.x, *ledge_limits(target))
             if abs(goal - self.x) >= 1:
-                self.direction = 1 if goal > self.x else -1
+                self._face(1 if goal > self.x else -1)
             self.run_up_target = target.handle
             self._enter(RUN_STATES[self.direction > 0], RUN_UP_TIME)
         elif self.rng.random() < 0.2:
             self._fly(self.direction * RUN_SPEED, -0.65 * JUMP_SPEED)
         elif self.rng.random() < 0.2:
-            self._enter(CatState.SLEEP, self.rng.uniform(4.0, 7.0))
+            self._enter(CatState.IDLE, SLEEP_IDLE_TIME)
+            self.pending_sleep = self.rng.uniform(4.0, 7.0)
         else:
             self._walk()
 
@@ -170,19 +304,23 @@ class CatBehavior:
 
     def _fly(self, vx, vy, *, ignore=None, delay=0.0):
         self.support = None
+        self.virtual_support = False
         self.run_up_target = None
         self.ignored_wall = ignore
         self.air_delay = delay
         self.vx, self.vy = vx, vy
         if vx:
-            self.direction = 1 if vx > 0 else -1
+            self._face(1 if vx > 0 else -1)
         self._enter(CatState.JUMP_UP if vy < 0 else CatState.FALL_DOWN)
 
-    def _land(self, platform, x):
+    def _land(self, platform, x, *, virtual=False):
         self.x = clamp(x, *ledge_limits(platform))
-        self.y = platform.top
+        self.y = float(platform.top)
         self.support = platform
+        self.virtual_support = virtual
+        self.edge_recheck = EDGE_RECHECK_INTERVAL
         self.vx = self.vy = 0.0
+        self.landed_from_fall = self.state == CatState.FALL_DOWN
         self._enter(CatState.LAND, LAND_TIME)
 
     def _step_air(self, elapsed, desktop):
@@ -199,17 +337,21 @@ class CatBehavior:
             self.vy = 0.0
 
         landing = self._landing(desktop, dx, dy, wait_fraction)
+        virtual = self._virtual_landing(desktop, dx, dy, wait_fraction)
+        on_virtual = virtual is not None and (landing is None or virtual[0] < landing[0])
+        if on_virtual:
+            landing = virtual
         wall = self._wall_contact(desktop, dx, dy, wait_fraction)
         if landing and (not wall or landing[0] <= wall[0]):
             _, platform, x = landing
-            self._land(platform, x)
+            self._land(platform, x, virtual=on_virtual)
         elif wall:
             _, platform, direction, x, y = wall
             self.x, self.y = x, y
             if self.rng.random() < CLIMB_CHANCE:
                 self._catch_wall(desktop, platform, direction)
             else:
-                self.direction = -direction
+                self._face(-direction)
                 self.vx *= -0.65
         else:
             self.x += dx
@@ -217,6 +359,31 @@ class CatBehavior:
 
         if self.state == CatState.JUMP_UP and self.vy >= 0:
             self._enter(CatState.FALL_DOWN)
+
+    def _virtual_landing(self, desktop, dx, dy, wait_fraction):
+        if self.edge_scanner is None or self.state != CatState.FALL_DOWN or self.vy <= 0 or dy <= 0:
+            return None
+        floor = desktop.floor_at(self.x + dx, self.y)
+        next_y = min(self.y + dy, floor.top)
+        left, right = sorted((self.x, self.x + dx))
+        if not any(window.left <= right and left < window.right
+                   and window.top < next_y and self.y < window.bottom for window in desktop.windows):
+            return None
+
+        # Scan ahead, then land only if this physics step actually crosses the edge.
+        edge_y = self.edge_scanner(
+            self.x + dx / 2, self.y - EDGE_WINDOW_LIFT, self.half_width * 2,
+            scan_depth=max(30, math.ceil(dy) + 2), threshold=self.edge_threshold,
+        )
+        if edge_y is None or not self.y <= edge_y <= next_y:
+            return None
+        fraction = (edge_y - self.y) / dy
+        x = self.x
+        if dx:
+            x += dx * max(0.0, (fraction - wait_fraction) / (1 - wait_fraction))
+        if not self._inside_window(desktop, x, edge_y):
+            return None
+        return fraction, replace(floor, top=edge_y), x
 
     def _landing(self, desktop, dx, dy, wait_fraction):
         if dy <= 0:
@@ -234,16 +401,18 @@ class CatBehavior:
                 x += dx * max(0.0, (fraction - wait_fraction) / (1 - wait_fraction))
             if platform.left <= x <= platform.right and (earliest is None or fraction < earliest[0]):
                 earliest = fraction, platform, x
-        if earliest is None and self.y + dy >= desktop.floor.top:
-            earliest = 1.0, desktop.floor, self.x + dx
+        floor = desktop.floor_at(self.x + dx, self.y)
+        if earliest is None and self.y + dy >= floor.top:
+            earliest = 1.0, floor, self.x + dx
         return earliest
 
     def _wall_contact(self, desktop, dx, dy, wait_fraction):
         if not dx:
             return None
         direction = 1 if dx > 0 else -1
-        low = min(self.climb_reach, desktop.width / 2)
-        high = desktop.width - low
+        left, right = desktop.horizontal_span(self.x, self.y)
+        margin = min(self.climb_reach, (right - left) / 2)
+        low, high = left + margin, right - margin
         screen_edge = high if direction > 0 else low
         candidates = [(None, screen_edge)]
         for platform in desktop.windows:
@@ -273,7 +442,7 @@ class CatBehavior:
         self.climb_wall = platform.handle if platform else None
         ledge = platform
         if ledge is None:
-            edge = desktop.width if direction > 0 else 0
+            edge = desktop.horizontal_span(self.x, self.y)[direction > 0]
             ledge = max(
                 (item for item in desktop.windows if self.min_y <= item.top < self.y
                  and (item.right if direction > 0 else item.left) == edge),
@@ -296,13 +465,14 @@ class CatBehavior:
             if wall:
                 edge = wall.left if direction > 0 else wall.right
             else:
-                edge = desktop.width if direction > 0 else 0
+                edge = desktop.horizontal_span(self.x, self.y)[direction > 0]
             attachment_x = edge - direction * self.climb_reach
-            if not 0 <= attachment_x <= desktop.width:
+            left, right = desktop.horizontal_span(self.x, self.y)
+            if not left <= attachment_x <= right:
                 self._fly(-direction * RUN_SPEED, 25)
                 return
             self.x = attachment_x
-            top = ledge.top if ledge and ledge.top >= self.min_y else self.min_y
+            top = float(ledge.top) if ledge and ledge.top >= self.min_y else self.min_y
             self.y = max(top, self.y - CLIMB_SPEED * elapsed)
             if self.y > top:
                 return
@@ -316,9 +486,9 @@ class CatBehavior:
         goal = low if into_ledge > 0 else high
         dx = goal - self.x
         distance = MANTLE_SPEED * elapsed
-        self.y = ledge.top
+        self.y = float(ledge.top)
         if abs(dx) <= distance:
-            self.direction = into_ledge
+            self._face(into_ledge)
             self._land(ledge, goal)
         else:
             self.x += math.copysign(distance, dx)
