@@ -19,10 +19,41 @@ class Desktop:
     height: int
     floor: Platform
     windows: tuple[Platform, ...] = ()
+    work_areas: tuple[tuple[int, int, int, int], ...] = ()
+
+    def area_at(self, x, y):
+        areas = self.work_areas or ((0, 0, self.width, self.floor.top),)
+        def distance(area):
+            left, top, right, bottom = area
+            return max(left - x, x - (right - 1), 0) ** 2 + max(top - y, y - bottom, 0) ** 2
+        return min(areas, key=distance)
+
+    def floor_at(self, x, y):
+        left, _, right, bottom = self.area_at(x, y)
+        return Platform(0, left, bottom, right, bottom)
+
+    def horizontal_span(self, x, y):
+        left, _, right, _ = self.area_at(x, y)
+        for l, top, r, bottom in sorted(self.work_areas, reverse=True):
+            if r == left and top <= y <= bottom:
+                left = l
+        for l, top, r, bottom in sorted(self.work_areas):
+            if l == right and top <= y <= bottom:
+                right = r
+        return left, right
+
+    def floor_neighbor(self, floor, direction):
+        for left, top, right, bottom in self.work_areas:
+            if ((direction > 0 and left == floor.right) or (direction < 0 and right == floor.left)):
+                source_top = self.area_at((floor.left + floor.right) / 2, floor.top)[1]
+                if max(top, source_top) < min(floor.top, bottom):
+                    return Platform(0, left, bottom, right, bottom)
+        return None
 
     @property
     def platforms(self):
-        return (*self.windows, self.floor)
+        floors = tuple(Platform(0, l, b, r, b) for l, _, r, b in self.work_areas)
+        return (*self.windows, *(floors or (self.floor,)))
 
     def get(self, handle):
         return next((platform for platform in self.platforms if platform.handle == handle), None)
@@ -32,16 +63,26 @@ DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
 SPI_GETWORKAREA = 0x0030
 ENUM_WINDOWS_CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+MONITOR_CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HDC,
+                                      ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+
+class MonitorInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
+                ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
 DESKTOP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
 
 def use_physical_pixels():
-    ctypes.windll.user32.SetProcessDPIAware()
+    user = ctypes.windll.user32
+    if not hasattr(user, "SetProcessDpiAwarenessContext") or not user.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+        user.SetProcessDPIAware()
 
 
 class WindowsDesktop:
     def __init__(self):
         self.user = ctypes.windll.user32
+        self.user.GetMonitorInfoW.argtypes = (wintypes.HANDLE, ctypes.POINTER(MonitorInfo))
         self.user.EnumWindows.argtypes = (ENUM_WINDOWS_CALLBACK, wintypes.LPARAM)
         self.user.IsWindowVisible.argtypes = (wintypes.HWND,)
         self.user.IsIconic.argtypes = (wintypes.HWND,)
@@ -56,25 +97,41 @@ class WindowsDesktop:
         self.pid = os.getpid()
 
     def snapshot(self, width, height):
-        work_area = wintypes.RECT()
-        if self.user.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(work_area), 0):
-            floor_y = min(height, max(0, work_area.bottom))
-        else:
-            floor_y = height
+        areas = []
+        @MONITOR_CALLBACK
+        def collect_monitor(handle, dc, rect, data):
+            info = MonitorInfo()
+            info.size = ctypes.sizeof(info)
+            if self.user.GetMonitorInfoW(handle, ctypes.byref(info)):
+                work = info.work
+                area = (work.left, work.top, work.right, work.bottom)
+                if info.flags & 1:
+                    areas.insert(0, area)
+                else:
+                    areas.append(area)
+            return True
+        self.user.EnumDisplayMonitors(None, None, collect_monitor, 0)
+        if not areas:
+            areas.append((0, 0, width, height))
+        left = min(area[0] for area in areas)
+        top = min(area[1] for area in areas)
+        right = max(area[2] for area in areas)
+        bottom = max(area[3] for area in areas)
 
         windows = []
 
         @ENUM_WINDOWS_CALLBACK
         def collect(handle, _):
-            platform = self._platform(handle, width, floor_y)
+            platform = self._platform(handle, left, top, right, bottom)
             if platform is not None:
                 windows.append(platform)
             return True
 
         self.user.EnumWindows(collect, 0)
-        return Desktop(width, height, Platform(0, 0, floor_y, width, height), tuple(windows))
+        l, _, r, b = areas[0]
+        return Desktop(right - left, bottom - top, Platform(0, l, b, r, b), tuple(windows), tuple(areas))
 
-    def _platform(self, handle, width, floor_y):
+    def _platform(self, handle, min_x, min_y, max_x, max_y):
         if not self.user.IsWindowVisible(handle) or self.user.IsIconic(handle):
             return None
 
@@ -100,7 +157,7 @@ class WindowsDesktop:
         if result != 0 and not self.user.GetWindowRect(handle, ctypes.byref(rect)):
             return None
 
-        left, right = max(rect.left, 0), min(rect.right, width)
-        if right - left < 100 or rect.bottom - rect.top < 70 or not 0 <= rect.top < floor_y:
+        left, right = max(rect.left, min_x), min(rect.right, max_x)
+        if right - left < 100 or rect.bottom - rect.top < 70 or not min_y <= rect.top < max_y:
             return None
-        return Platform(handle, left, rect.top, right, min(rect.bottom, floor_y))
+        return Platform(handle, left, rect.top, right, min(rect.bottom, max_y))
