@@ -1,0 +1,9 @@
+[package]
+name = "pet-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pet-core = { path = "../pet-core" }
+pet-platform = { path = "../pet-platform" }
+pet-win = { path = "../pet-win" }

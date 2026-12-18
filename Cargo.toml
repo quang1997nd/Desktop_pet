@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pet-core",
+    "crates/pet-platform",
+    "crates/pet-win",
+    "crates/pet-app",
+    "tools/atlas-packer",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rand = "0.8"
+ab_glyph = "0.2"

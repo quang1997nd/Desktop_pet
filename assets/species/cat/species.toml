@@ -1,0 +1,133 @@
+id = "cat"
+display_name = "Mèo"
+default_skin = "meo_01"
+base_size = [160, 148]
+pad = [24, 28]
+
+[skin_names]
+meo_01 = "Mèo 01"
+master_sheet = "Mèo Cam"
+
+[capabilities]
+locomotion = ["walk", "run", "jump_window", "climb_wall", "virtual_ledge"]
+can_pounce_laser = true
+can_prank_cursor = true
+can_dance_music = true
+
+[physics]
+walk_speed = 57.0
+run_speed = 150.0
+zoom_chance = 0.15
+chase_distance = 250.0
+drop_speed = 175.0
+gravity = 1100.0
+jump_speed = 780.0
+max_jump_distance = 250.0
+max_jump_speed_x = 360.0
+climb_chance = 0.45
+climb_speed = 155.0
+mantle_speed = 240.0
+foot_margin = 22.0
+tail_chance = 0.15
+
+[animations.idle]
+frames = "idle"
+fps = 8.0
+loop_anim = true
+mirror_when_left = true
+
+[animations.move_slow]
+frames = "walk"
+fps = 8.0
+loop_anim = true
+mirror_when_left = true
+fallback = "move_fast"
+
+[animations.move_fast]
+frames = "run"
+fps = 12.0
+loop_anim = true
+mirror_when_left = true
+
+[animations.air_up]
+frames = "jump_up"
+fps = 8.0
+loop_anim = false
+mirror_when_left = true
+
+[animations.air_down]
+frames = "fall_down"
+fps = 8.0
+loop_anim = true
+mirror_when_left = true
+
+[animations.land]
+frames = "land"
+fps = 12.0
+loop_anim = false
+mirror_when_left = true
+
+[animations.climb]
+frames = "climb"
+fps = 8.0
+loop_anim = true
+mirror_when_left = true
+
+[animations.sleep]
+frames = "sleep"
+fps = 6.0
+loop_anim = true
+mirror_when_left = true
+
+[animations.dragged]
+frames = "dragged"
+fps = 8.0
+loop_anim = true
+mirror_when_left = false
+
+[animations.special_idle]
+frames = "grooming"
+fps = 8.0
+loop_anim = true
+mirror_when_left = false
+fallback = "idle"
+
+[[hitboxes]]
+name = "poke_rear"
+rect = [0.0, 0.0, 0.25, 1.0]
+on_triple_poke = { action = "flee", bubble = "💢" }
+
+[[hitboxes]]
+name = "poke_belly"
+rect = [0.0, 0.60, 1.0, 1.0]
+on_triple_poke = { action = "flee", bubble = "💢" }
+
+[[hitboxes]]
+name = "back"
+rect = [0.25, 0.0, 0.83, 0.60]
+on_stroke = { bubble = "♥", sound = "purr" }
+
+[personality]
+trail_run = "paw"
+trail_climb = "claw"
+quips = ["Đói rồi sen ơi", "Code bug kìa", "Làm lắm thế", "Tắt máy đi ngủ thôi"]
+break_reminder_secs = 3000
+break_message = "Uống ngụm nước / Đứng dậy vươn vai đi sen"
+
+[[personality.toys]]
+id = "yarn_ball"
+label = "Thả bóng len"
+kind = "ball"
+icon = "yarn_ball"
+
+[[personality.toys]]
+id = "fish"
+label = "Thả cá"
+kind = "food"
+icon = "fish"
+
+[social]
+same_species = ["sniff", "sleep", "chase"]
+
+[social.cross_species]
+corgi = ["sniff", "chase", "sleep"]

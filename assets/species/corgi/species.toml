@@ -1,0 +1,129 @@
+id = "corgi"
+display_name = "Chó Corgi"
+default_skin = "classic"
+base_size = [156, 144]
+pad = [24, 28]
+
+[skin_names]
+classic = "Corgi Vàng"
+tricolor = "Corgi 3 Màu"
+
+[capabilities]
+locomotion = ["walk", "run", "jump_window", "virtual_ledge"]
+can_pounce_laser = true
+can_prank_cursor = false
+can_dance_music = true
+
+[physics]
+walk_speed = 62.0
+run_speed = 165.0
+zoom_chance = 0.25
+chase_distance = 220.0
+drop_speed = 160.0
+gravity = 1100.0
+jump_speed = 640.0
+max_jump_distance = 190.0
+max_jump_speed_x = 320.0
+foot_margin = 22.0
+tail_chance = 0.20
+
+[animations.idle]
+frames = "idle"
+fps = 8.0
+loop_anim = true
+mirror_when_left = true
+
+[animations.move_slow]
+frames = "walk"
+fps = 8.0
+loop_anim = true
+mirror_when_left = true
+fallback = "move_fast"
+
+[animations.move_fast]
+frames = "run"
+fps = 12.0
+loop_anim = true
+mirror_when_left = true
+
+[animations.air_up]
+frames = "jump_up"
+fps = 8.0
+loop_anim = false
+mirror_when_left = true
+
+[animations.air_down]
+frames = "fall_down"
+fps = 8.0
+loop_anim = true
+mirror_when_left = true
+
+[animations.land]
+frames = "land"
+fps = 12.0
+loop_anim = false
+mirror_when_left = true
+
+[animations.sleep]
+frames = "sleep"
+fps = 5.0
+loop_anim = true
+mirror_when_left = true
+
+[animations.dragged]
+frames = "dragged"
+fps = 8.0
+loop_anim = true
+mirror_when_left = false
+
+[animations.special_idle]
+frames = "sploot"
+fps = 7.0
+loop_anim = true
+mirror_when_left = true
+fallback = "idle"
+
+[[hitboxes]]
+name = "fluffy_butt"
+rect = [0.0, 0.0, 0.25, 1.0]
+on_triple_poke = { action = "bark_zoomie", bubble = "Gâu gâu!" }
+
+[[hitboxes]]
+name = "belly"
+rect = [0.25, 0.65, 1.0, 1.0]
+on_triple_poke = { action = "bark_zoomie", bubble = "Gâu gâu!" }
+
+[[hitboxes]]
+name = "back_head"
+rect = [0.25, 0.0, 0.90, 0.65]
+on_stroke = { bubble = "♥", sound = "bark" }
+
+[personality]
+trail_run = "paw"
+quips = [
+    "Gâu gâu!",
+    "Đi dạo đi sen ơi!",
+    "Cho xin khúc xương nào",
+    "Quẩy mông cái nào~",
+    "Ném bóng đi sen!",
+]
+break_reminder_secs = 3000
+break_message = "Gâu! Dắt boss đi uống nước, vươn vai đi sen!"
+
+[[personality.toys]]
+id = "tennis_ball"
+label = "Ném bóng tennis"
+kind = "ball"
+icon = "tennis_ball"
+
+[[personality.toys]]
+id = "bone"
+label = "Thả khúc xương"
+kind = "food"
+icon = "bone"
+
+[social]
+same_species = ["sniff", "sleep", "chase"]
+
+[social.cross_species]
+cat = ["sniff", "chase", "sleep"]
