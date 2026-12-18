@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use pet_core::atlas::FrameData;
 use pet_core::renderer::PixelBuffer;
+use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
 
 use crate::theme::FluentPalette;
 
@@ -116,33 +117,56 @@ pub fn fill_rect(buf: &mut PixelBuffer, rect: RectI, bgr: [u8; 3], alpha: u8) {
     }
 }
 
+fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+    let k = 0.552_284_8 * r;
+    let mut pb = PathBuilder::new();
+    let x1 = x + w;
+    let y1 = y + h;
+    pb.move_to(x + r, y);
+    pb.line_to(x1 - r, y);
+    if r > 0.0 {
+        pb.cubic_to(x1 - r + k, y, x1, y + r - k, x1, y + r);
+    }
+    pb.line_to(x1, y1 - r);
+    if r > 0.0 {
+        pb.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
+    }
+    pb.line_to(x + r, y1);
+    if r > 0.0 {
+        pb.cubic_to(x + r - k, y1, x, y1 - r + k, x, y1 - r);
+    }
+    pb.line_to(x, y + r);
+    if r > 0.0 {
+        pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    }
+    pb.close();
+    pb.finish()
+}
+
+fn bgra_paint(bgr: [u8; 3], alpha: u8) -> Paint<'static> {
+    let mut paint = Paint::default();
+    // PixelBuffer is premultiplied BGRA; mapping B->R and R->B writes BGRA natively.
+    paint.set_color(Color::from_rgba8(bgr[0], bgr[1], bgr[2], alpha));
+    paint.anti_alias = true;
+    paint
+}
+
 pub fn fill_rounded_rect(buf: &mut PixelBuffer, rect: RectI, radius: f32, bgr: [u8; 3], alpha: u8) {
     if alpha == 0 || rect.w <= 0 || rect.h <= 0 {
         return;
     }
-    let r = radius.min(rect.w as f32 * 0.5).min(rect.h as f32 * 0.5);
-    let hw = rect.w as f32 * 0.5;
-    let hh = rect.h as f32 * 0.5;
-    let cx = rect.x as f32 + hw;
-    let cy = rect.y as f32 + hh;
-
-    let x0 = rect.x.max(0);
-    let y0 = rect.y.max(0);
-    let x1 = (rect.x + rect.w).min(buf.width as i32);
-    let y1 = (rect.y + rect.h).min(buf.height as i32);
-
-    for y in y0..y1 {
-        let dy = ((y as f32 + 0.5) - cy).abs() - (hh - r);
-        for x in x0..x1 {
-            let dx = ((x as f32 + 0.5) - cx).abs() - (hw - r);
-            let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
-            if dist <= 0.5 {
-                let cov = (0.5 - dist).clamp(0.0, 1.0);
-                let aa = (cov * alpha as f32).round() as u8;
-                buf.blend_pixel(x, y, bgr[0], bgr[1], bgr[2], aa);
-            }
-        }
-    }
+    let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf.data, buf.width, buf.height) else {
+        return;
+    };
+    let Some(path) = rounded_rect_path(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32, radius) else {
+        return;
+    };
+    let paint = bgra_paint(bgr, alpha);
+    pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
 }
 
 pub fn stroke_rounded_rect(
@@ -156,43 +180,45 @@ pub fn stroke_rounded_rect(
     if alpha == 0 || rect.w <= 0 || rect.h <= 0 {
         return;
     }
-    let r = radius.min(rect.w as f32 * 0.5).min(rect.h as f32 * 0.5);
-    let hw = rect.w as f32 * 0.5;
-    let hh = rect.h as f32 * 0.5;
-    let cx = rect.x as f32 + hw;
-    let cy = rect.y as f32 + hh;
-
-    let x0 = rect.x.max(0);
-    let y0 = rect.y.max(0);
-    let x1 = (rect.x + rect.w).min(buf.width as i32);
-    let y1 = (rect.y + rect.h).min(buf.height as i32);
-
-    for y in y0..y1 {
-        let dy = ((y as f32 + 0.5) - cy).abs() - (hh - r);
-        for x in x0..x1 {
-            let dx = ((x as f32 + 0.5) - cx).abs() - (hw - r);
-            let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
-            if dist <= 0.5 && dist >= -thickness - 0.5 {
-                let outer_cov = (0.5 - dist).clamp(0.0, 1.0);
-                let inner_cov = (dist + thickness + 0.5).clamp(0.0, 1.0);
-                let aa = (outer_cov.min(inner_cov) * alpha as f32).round() as u8;
-                buf.blend_pixel(x, y, bgr[0], bgr[1], bgr[2], aa);
-            }
-        }
-    }
+    let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf.data, buf.width, buf.height) else {
+        return;
+    };
+    let half = thickness * 0.5;
+    let Some(path) = rounded_rect_path(
+        rect.x as f32 + half,
+        rect.y as f32 + half,
+        (rect.w as f32 - thickness).max(0.5),
+        (rect.h as f32 - thickness).max(0.5),
+        (radius - half).max(0.0),
+    ) else {
+        return;
+    };
+    let paint = bgra_paint(bgr, alpha);
+    let stroke = Stroke {
+        width: thickness,
+        ..Default::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
 }
 
 pub fn draw_soft_shadow(buf: &mut PixelBuffer, rect: RectI, radius: f32, spread: i32) {
+    let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf.data, buf.width, buf.height) else {
+        return;
+    };
     for step in (1..=spread).rev() {
         let t = 1.0 - (step as f32 / (spread as f32 + 1.0));
         let alpha = (t * t * 28.0).round() as u8;
-        let expanded = RectI::new(
-            rect.x - step / 2,
-            rect.y - step / 3 + 3,
-            rect.w + step,
-            rect.h + step,
-        );
-        fill_rounded_rect(buf, expanded, radius + step as f32 * 0.4, [0, 0, 0], alpha);
+        if alpha == 0 {
+            continue;
+        }
+        let x = (rect.x - step / 2) as f32;
+        let y = (rect.y - step / 3 + 3) as f32;
+        let w = (rect.w + step) as f32;
+        let h = (rect.h + step) as f32;
+        if let Some(path) = rounded_rect_path(x, y, w, h, radius + step as f32 * 0.4) {
+            let paint = bgra_paint([0, 0, 0], alpha);
+            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        }
     }
 }
 
@@ -262,14 +288,32 @@ pub fn draw_toggle_switch(
         fill_rounded_rect(buf, rect, 10.0, fill, 255);
         let thumb_cx = x + 30;
         let thumb_cy = y + 10;
-        draw_circle(buf, thumb_cx as f32, thumb_cy as f32, if hovered { 6.5 } else { 6.0 }, pal.accent_text, 255);
+        draw_circle(
+            buf,
+            thumb_cx as f32,
+            thumb_cy as f32,
+            if hovered { 6.5 } else { 6.0 },
+            pal.accent_text,
+            255,
+        );
     } else {
-        let fill = if hovered { pal.control_hover } else { pal.control_fill };
+        let fill = if hovered {
+            pal.control_hover
+        } else {
+            pal.control_fill
+        };
         fill_rounded_rect(buf, rect, 10.0, fill, 255);
         stroke_rounded_rect(buf, rect, 10.0, 1.2, pal.toggle_off_border, 255);
         let thumb_cx = x + 10;
         let thumb_cy = y + 10;
-        draw_circle(buf, thumb_cx as f32, thumb_cy as f32, if hovered { 6.5 } else { 6.0 }, pal.toggle_off_border, 255);
+        draw_circle(
+            buf,
+            thumb_cx as f32,
+            thumb_cy as f32,
+            if hovered { 6.5 } else { 6.0 },
+            pal.toggle_off_border,
+            255,
+        );
     }
 }
 
@@ -451,20 +495,15 @@ impl IntHypot for i32 {
 }
 
 pub fn draw_circle(buf: &mut PixelBuffer, cx: f32, cy: f32, r: f32, bgr: [u8; 3], alpha: u8) {
-    let ri = r.ceil() as i32 + 1;
-    let x0 = (cx.floor() as i32 - ri).max(0);
-    let y0 = (cy.floor() as i32 - ri).max(0);
-    let x1 = (cx.ceil() as i32 + ri).min(buf.width as i32 - 1);
-    let y1 = (cy.ceil() as i32 + ri).min(buf.height as i32 - 1);
-    for y in y0..=y1 {
-        for x in x0..=x1 {
-            let d = ((x as f32 + 0.5) - cx).hypot((y as f32 + 0.5) - cy);
-            if d <= r + 0.5 {
-                let cov = (r + 0.5 - d).clamp(0.0, 1.0);
-                let aa = (cov * alpha as f32).round() as u8;
-                buf.blend_pixel(x, y, bgr[0], bgr[1], bgr[2], aa);
-            }
-        }
+    if alpha == 0 || r <= 0.0 {
+        return;
+    }
+    let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf.data, buf.width, buf.height) else {
+        return;
+    };
+    if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
+        let paint = bgra_paint(bgr, alpha);
+        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 }
 
@@ -537,10 +576,13 @@ mod tests {
         let pal = FluentPalette::for_mode(true, [0xd7, 0x78, 0x00]);
         let fonts = FluentFonts::load_system();
         let mut buf = PixelBuffer::new(320, 200);
-        fill_rounded_rect(&mut buf, RectI::new(10, 10, 300, 180), 8.0, pal.card_bg, 255);
+        draw_soft_shadow(&mut buf, RectI::new(16, 16, 288, 168), 10.0, 8);
+        fill_rounded_rect(&mut buf, RectI::new(16, 16, 288, 168), 10.0, pal.card_bg, 255);
+        stroke_rounded_rect(&mut buf, RectI::new(16, 16, 288, 168), 10.0, 1.0, pal.card_border, 255);
         draw_toggle_switch(&mut buf, 240, 24, true, false, &pal);
         draw_fluent_slider(&mut buf, 24, 80, 260, 0.5, false, false, true, &pal);
-        draw_text(&mut buf, &fonts, "Cài đặt Tiếng Việt", 24, 24, 15.0, true, pal.text_primary);
+        draw_menu_icon(&mut buf, 34, 34, "check", pal.accent);
+        draw_text(&mut buf, &fonts, "Cài đặt Tiếng Việt", 52, 24, 15.0, true, pal.text_primary);
         assert!(buf.data.iter().any(|&b| b > 0));
     }
 }

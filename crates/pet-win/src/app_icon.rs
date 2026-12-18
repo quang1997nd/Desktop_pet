@@ -14,6 +14,7 @@ pub struct AppIconEntry {
     pub id: String,
     pub display_name: String,
     pub ico_path: PathBuf,
+    pub png_path: PathBuf,
     pub thumb: Option<PixelBuffer>,
 }
 
@@ -42,6 +43,7 @@ impl AppIconCatalog {
                     id,
                     display_name,
                     ico_path: path,
+                    png_path,
                     thumb,
                 });
             }

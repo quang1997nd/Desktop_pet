@@ -1,26 +1,22 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::c_void;
-use std::mem::size_of;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use pet_core::audio_synth::{bark_wav, purr_wav};
 use pet_core::behaviors::{AudioCommand, PlatformCommand, WorldState};
 use pet_core::renderer::{PetRendererCache, PixelBuffer, SceneRenderer};
 use pet_core::species::SpeciesRegistry;
 use pet_platform::{AudioOut, DesktopProvider, PlatformEvent, SurfaceCapturer, SystemInput};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetCursorPos, GetWindowLongPtrW, HICON, HWND_MESSAGE, MSG, MsgWaitForMultipleObjectsEx,
-    PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassExW, SetWindowLongPtrW, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_NCCREATE, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
+    DestroyIcon, DispatchMessageW, HICON, MSG, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+    PeekMessageW, QS_ALLINPUT, TranslateMessage, WM_QUIT,
 };
-use windows::core::PCWSTR;
 
 use crate::app_icon::{
     AppIconCatalog, load_hicon_from_ico, load_saved_icon_id, save_icon_id,
@@ -34,56 +30,11 @@ use crate::fluent_menu::FluentFlyoutMenu;
 use crate::fluent_settings::{FluentSettingsWindow, SettingsViewModel};
 use crate::input::WinSystemInput;
 use crate::layered_window::{LayeredSurfaceWindow, SurfaceInputEvent};
-use crate::to_wide_null;
-use crate::ui::{MenuToyItem, MenuVariantItem, TrayIcon, WM_TRAY_CALLBACK};
+use crate::ui::{MenuToyItem, MenuVariantItem, load_tray_icon};
 
 const DESKTOP_SCAN_FAST_SECS: f64 = 0.25;
 const DESKTOP_SCAN_IDLE_SECS: f64 = 1.0;
 const IDLE_POLL_INTERVAL_SECS: f64 = 1.0;
-
-struct TrayHostData {
-    tray_menu_requested: bool,
-}
-
-static TRAY_CLASS: OnceLock<Vec<u16>> = OnceLock::new();
-
-fn ensure_tray_class() -> PCWSTR {
-    let wide = TRAY_CLASS.get_or_init(|| {
-        let name = to_wide_null("DesktopPetTrayHost");
-        unsafe {
-            let hinst = GetModuleHandleW(None).unwrap_or_default();
-            let wc = WNDCLASSEXW {
-                cbSize: size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(tray_wnd_proc),
-                hInstance: hinst.into(),
-                lpszClassName: PCWSTR(name.as_ptr()),
-                ..Default::default()
-            };
-            let _ = RegisterClassExW(&wc);
-        }
-        name
-    });
-    PCWSTR(wide.as_ptr())
-}
-
-unsafe extern "system" fn tray_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if msg == WM_NCCREATE {
-        let cs = &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
-    }
-    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayHostData;
-    if !ptr.is_null() && msg == WM_TRAY_CALLBACK && (lparam.0 as u32) == WM_RBUTTONUP {
-        (*ptr).tray_menu_requested = true;
-        return LRESULT(0);
-    }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
-}
 
 struct EffectOverlaySlot {
     win: LayeredSurfaceWindow,
@@ -111,9 +62,9 @@ pub struct WindowsHost {
     settings: FluentSettingsWindow,
     settings_pet_id: Option<u64>,
     settings_icons: (Option<HICON>, Option<HICON>),
-    tray_hwnd: HWND,
-    tray_data: Box<TrayHostData>,
-    tray_icon: TrayIcon,
+    tray_icon: Option<TrayIcon>,
+    hotkey_manager: Option<GlobalHotKeyManager>,
+    laser_hotkey_id: Option<u32>,
     laser_hotkey_held: bool,
     start_instant: Instant,
     last_desktop_scan: f64,
@@ -137,9 +88,9 @@ impl WindowsHost {
             .or_else(|| icon_catalog.default_entry().map(|e| e.id.clone()))
             .unwrap_or_else(|| "corgi_classic".to_string());
 
-        let initial_tray_hicon = icon_catalog
+        let initial_tray_icon = icon_catalog
             .get(&current_app_icon)
-            .and_then(|e| load_hicon_from_ico(&e.ico_path, 16));
+            .and_then(|e| load_tray_icon(&e.png_path));
         let initial_small_hicon = icon_catalog
             .get(&current_app_icon)
             .and_then(|e| load_hicon_from_ico(&e.ico_path, 16));
@@ -161,28 +112,17 @@ impl WindowsHost {
         let settings = FluentSettingsWindow::new(Rc::clone(&ui_events), shared_fonts)?;
         settings.set_window_icon(initial_small_hicon, initial_big_hicon);
 
-        let mut tray_data = Box::new(TrayHostData {
-            tray_menu_requested: false,
-        });
-        let tray_hwnd = unsafe {
-            let hinst = GetModuleHandleW(None).map_err(|e| e.to_string())?;
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                ensure_tray_class(),
-                PCWSTR::null(),
-                WINDOW_STYLE(0),
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                None,
-                hinst,
-                Some(&mut *tray_data as *mut TrayHostData as *const c_void),
-            )
-            .map_err(|e| format!("Create tray host hwnd failed: {e}"))?
-        };
-        let tray_icon = TrayIcon::new(tray_hwnd, "Desktop Pet", initial_tray_hicon);
+        let mut tray_builder = TrayIconBuilder::new().with_tooltip("Desktop Pet");
+        if let Some(icon) = initial_tray_icon {
+            tray_builder = tray_builder.with_icon(icon);
+        }
+        let tray_icon = tray_builder.build().ok();
+
+        let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyL);
+        let hotkey_manager = GlobalHotKeyManager::new().ok();
+        let laser_hotkey_id = hotkey_manager
+            .as_ref()
+            .and_then(|mgr| mgr.register(hotkey).ok().map(|()| hotkey.id()));
 
         let mut host = Self {
             registry,
@@ -190,7 +130,7 @@ impl WindowsHost {
             current_app_icon,
             desktop_provider,
             capturer: WinStripCapturer::new(),
-            audio: WinAudioOut,
+            audio: WinAudioOut::new(),
             input: WinSystemInput,
             renderer,
             world,
@@ -203,9 +143,9 @@ impl WindowsHost {
             settings,
             settings_pet_id: None,
             settings_icons: (initial_small_hicon, initial_big_hicon),
-            tray_hwnd,
-            tray_data,
             tray_icon,
+            hotkey_manager,
+            laser_hotkey_id,
             laser_hotkey_held: false,
             start_instant: Instant::now(),
             last_desktop_scan: 0.0,
@@ -272,11 +212,19 @@ impl WindowsHost {
             }
         }
 
-        let hotkey_down = self.input.is_laser_hotkey_down();
-        if hotkey_down && !self.laser_hotkey_held {
-            self.world.laser_active = !self.world.laser_active;
+        if let Some(hk_id) = self.laser_hotkey_id {
+            while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
+                if ev.id == hk_id && ev.state == HotKeyState::Pressed {
+                    self.world.laser_active = !self.world.laser_active;
+                }
+            }
+        } else {
+            let hotkey_down = self.input.is_laser_hotkey_down();
+            if hotkey_down && !self.laser_hotkey_held {
+                self.world.laser_active = !self.world.laser_active;
+            }
+            self.laser_hotkey_held = hotkey_down;
         }
-        self.laser_hotkey_held = hotkey_down;
 
         let surface_events: Vec<SurfaceInputEvent> = self.input_queue.borrow_mut().drain(..).collect();
         for ev in surface_events {
@@ -329,14 +277,17 @@ impl WindowsHost {
             }
         }
 
-        if self.tray_data.tray_menu_requested {
-            self.tray_data.tray_menu_requested = false;
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-            }
-            if let Some(first_id) = self.world.pets.first().map(|p| p.id) {
-                self.open_pet_menu(first_id, pt.x, pt.y);
+        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                position,
+                ..
+            } = ev
+            {
+                if let Some(first_id) = self.world.pets.first().map(|p| p.id) {
+                    self.open_pet_menu(first_id, position.x as i32, position.y as i32);
+                }
             }
         }
 
@@ -606,8 +557,10 @@ impl WindowsHost {
         let Some(entry) = self.icon_catalog.get(icon_id).cloned() else {
             return;
         };
-        if let Some(tray_h) = load_hicon_from_ico(&entry.ico_path, 16) {
-            self.tray_icon.set_icon(tray_h);
+        if let Some(tray) = &self.tray_icon {
+            if let Some(icon) = load_tray_icon(&entry.png_path) {
+                let _ = tray.set_icon(Some(icon));
+            }
         }
         let small = load_hicon_from_ico(&entry.ico_path, 16);
         let big = load_hicon_from_ico(&entry.ico_path, 32);
@@ -758,8 +711,8 @@ impl WindowsHost {
 
 impl Drop for WindowsHost {
     fn drop(&mut self) {
+        let _ = self.hotkey_manager.take();
         unsafe {
-            let _ = DestroyWindow(self.tray_hwnd);
             if let Some(h) = self.settings_icons.0.take() {
                 let _ = DestroyIcon(h);
             }
