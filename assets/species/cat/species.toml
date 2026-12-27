@@ -7,6 +7,9 @@ pad = [24, 28]
 [skin_names]
 meo_01 = "Mèo 01"
 master_sheet = "Mèo Cam"
+master_sheet2 = "Mèo 02"
+master_sheet3 = "Mèo 03"
+master_sheet4 = "Mèo 04"
 
 [capabilities]
 locomotion = ["walk", "run", "jump_window", "climb_wall", "virtual_ledge"]

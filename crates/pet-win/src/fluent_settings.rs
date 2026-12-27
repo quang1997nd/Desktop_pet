@@ -313,15 +313,15 @@ fn wrap_pills(
 
 impl SettingsInternal {
     fn compute_layout(&self) -> SettingsLayout {
-        // Card 1: Hero + Flat Switcher (y=14, h=156)
+        // Use the full card width for the skin picker below the preview.
         let switch_pills = wrap_pills(
             &self.fonts,
             self.vm.variants.iter().map(|v| v.display_name.clone()),
-            140,
+            32,
+            100,
+            416,
+            72,
             92,
-            418,
-            60,
-            132,
         );
 
         // Card 2: Size (y=182, h=88)
@@ -341,9 +341,9 @@ impl SettingsInternal {
                 .map(|v| format!("+ {}", v.display_name)),
             32,
             502,
-            418,
-            74,
-            142,
+            416,
+            72,
+            92,
         );
 
         // Card 5: App Icon (y=584, h=74)
@@ -379,10 +379,10 @@ impl SettingsInternal {
         if lay.size_slider.contains(x, y) {
             return Some(HoverTarget::SizeSlider);
         }
-        if lay.chase_toggle.contains(x, y) {
+        if RectI::new(24, 290, 400, 50).contains(x, y) {
             return Some(HoverTarget::ChaseToggle);
         }
-        if lay.edge_toggle.contains(x, y) {
+        if RectI::new(24, 346, 400, 48).contains(x, y) {
             return Some(HoverTarget::EdgeToggle);
         }
         if self.vm.state.edge_enabled && lay.edge_slider.contains(x, y) {
@@ -459,7 +459,7 @@ impl SettingsInternal {
         fill_rounded_rect(&mut self.buffer, hero_card, 8.0, pal.card_bg, card_alpha);
         stroke_rounded_rect(&mut self.buffer, hero_card, 8.0, 1.0, pal.card_border, 255);
 
-        let preview_box = RectI::new(30, 42, 98, 98);
+        let preview_box = RectI::new(32, 24, 64, 64);
         fill_rounded_rect(&mut self.buffer, preview_box, 8.0, pal.control_fill, 255);
         stroke_rounded_rect(&mut self.buffer, preview_box, 8.0, 1.0, pal.card_border, 255);
         if let Some(skin) = &self.vm.preview_skin {
@@ -472,7 +472,7 @@ impl SettingsInternal {
             &mut self.buffer,
             &self.fonts,
             &self.vm.current_variant_name,
-            140,
+            108,
             26,
             20.0,
             true,
@@ -486,7 +486,7 @@ impl SettingsInternal {
             &mut self.buffer,
             &self.fonts,
             &subtitle,
-            140,
+            108,
             52,
             13.0,
             false,
@@ -495,8 +495,8 @@ impl SettingsInternal {
         draw_text(
             &mut self.buffer,
             &self.fonts,
-            "Đổi sang thú cưng khác",
-            140,
+            "Chọn skin",
+            108,
             72,
             11.5,
             false,
@@ -569,7 +569,7 @@ impl SettingsInternal {
         draw_text(
             &mut self.buffer,
             &self.fonts,
-            "Đuổi theo con trỏ chuột",
+            "Chạy theo chuột",
             32,
             296,
             14.0,
@@ -600,7 +600,7 @@ impl SettingsInternal {
         draw_text(
             &mut self.buffer,
             &self.fonts,
-            "Bắt dính cạnh khung UI",
+            "Bám vào cạnh cửa sổ",
             32,
             352,
             14.0,
@@ -626,7 +626,7 @@ impl SettingsInternal {
             &pal,
         );
 
-        let edge_label = format!("Độ nhạy bắt dính: {}", self.vm.state.edge_threshold);
+        let edge_label = format!("Độ nhạy bám cạnh: {}", self.vm.state.edge_threshold);
         draw_text(
             &mut self.buffer,
             &self.fonts,
@@ -664,7 +664,11 @@ impl SettingsInternal {
             true,
             pal.text_primary,
         );
-        let count_str = format!("{} / {}", self.vm.pet_count, MAX_PETS);
+        let count_str = if self.vm.pet_count >= MAX_PETS {
+            format!("Đã đủ {} thú cưng", MAX_PETS)
+        } else {
+            format!("{} / {}", self.vm.pet_count, MAX_PETS)
+        };
         let cw = measure_text(&self.fonts, &count_str, 12.5, false);
         draw_text(
             &mut self.buffer,
@@ -699,7 +703,7 @@ impl SettingsInternal {
         draw_text(
             &mut self.buffer,
             &self.fonts,
-            "Biểu tượng ứng dụng (Tray & Cửa sổ)",
+            "Biểu tượng ứng dụng",
             32,
             594,
             13.5,

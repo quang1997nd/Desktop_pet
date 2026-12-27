@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use pet_core::atlas::FrameData;
 use pet_core::renderer::PixelBuffer;
-use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
+use tiny_skia::{Color, FillRule, Paint, Path as SkiaPath, PathBuilder, PixmapMut, Stroke, Transform};
 
 use crate::theme::FluentPalette;
 
@@ -117,7 +117,7 @@ pub fn fill_rect(buf: &mut PixelBuffer, rect: RectI, bgr: [u8; 3], alpha: u8) {
     }
 }
 
-fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
+fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<SkiaPath> {
     if w <= 0.0 || h <= 0.0 {
         return None;
     }

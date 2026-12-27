@@ -36,6 +36,7 @@ use crate::to_wide_null;
 use crate::ui::{MenuToyItem, MenuVariantItem};
 
 const MENU_W: i32 = 268;
+const ADD_BUTTON_W: i32 = 64;
 const SHADOW_PAD: i32 = 12;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -311,6 +312,17 @@ impl FlyoutInternal {
         push_action(
             &mut self.rows,
             &mut cy,
+            "settings",
+            "Cài đặt".into(),
+            None,
+            false,
+            false,
+            PlatformEvent::OpenSettings { pet_id },
+        );
+
+        push_action(
+            &mut self.rows,
+            &mut cy,
             "laser",
             "Laser (Ctrl+Shift+L)".into(),
             Some(laser_active),
@@ -354,15 +366,20 @@ impl FlyoutInternal {
 
         self.rows.push(MenuRowLayout {
             rect: RectI::new(SHADOW_PAD + 14, cy + 2, MENU_W - 28, 18),
-            kind: MenuRowKind::SectionHeader("Thú cưng (đổi · + thả thêm)".into()),
+            kind: MenuRowKind::SectionHeader("Chọn thú cưng".into()),
         });
         cy += 22;
 
         let spawn_disabled = pet_count >= MAX_PETS;
         for v in variants {
             let row_rect = RectI::new(SHADOW_PAD + 6, cy, MENU_W - 12, 34);
-            let switch_rect = RectI::new(SHADOW_PAD + 6, cy, MENU_W - 12 - 34, 34);
-            let spawn_rect = RectI::new(SHADOW_PAD + MENU_W - 6 - 28, cy + 3, 28, 28);
+            let spawn_rect = RectI::new(
+                row_rect.x + row_rect.w - ADD_BUTTON_W,
+                cy + 1,
+                ADD_BUTTON_W,
+                32,
+            );
+            let switch_rect = RectI::new(row_rect.x, cy, spawn_rect.x - row_rect.x - 6, 34);
             cy += 36;
             self.rows.push(MenuRowLayout {
                 rect: row_rect,
@@ -390,17 +407,6 @@ impl FlyoutInternal {
         });
         cy += 8;
 
-        push_action(
-            &mut self.rows,
-            &mut cy,
-            "settings",
-            "Cài đặt".into(),
-            None,
-            false,
-            false,
-            PlatformEvent::OpenSettings { pet_id },
-        );
-
         if pet_count > 1 {
             push_action(
                 &mut self.rows,
@@ -418,7 +424,7 @@ impl FlyoutInternal {
             &mut self.rows,
             &mut cy,
             "exit",
-            "Thoát".into(),
+            "Thoát ứng dụng".into(),
             None,
             true,
             false,
@@ -626,16 +632,17 @@ impl FlyoutInternal {
                     };
                     fill_rounded_rect(&mut self.buffer, *spawn_rect, 6.0, spawn_bg, 255);
                     stroke_rounded_rect(&mut self.buffer, *spawn_rect, 6.0, 1.0, pal.card_border, 255);
-                    draw_menu_icon(
+                    let add_label = "Thêm";
+                    let add_text_w = measure_text(&self.fonts, add_label, 12.0, true);
+                    draw_text(
                         &mut self.buffer,
-                        spawn_rect.x + spawn_rect.w / 2,
-                        spawn_rect.y + spawn_rect.h / 2,
-                        "plus",
-                        if *spawn_disabled {
-                            pal.text_secondary
-                        } else {
-                            pal.accent
-                        },
+                        &self.fonts,
+                        add_label,
+                        spawn_rect.x + (spawn_rect.w - add_text_w) / 2,
+                        spawn_rect.y + 8,
+                        12.0,
+                        true,
+                        if *spawn_disabled { pal.text_secondary } else { pal.accent },
                     );
                 }
             }
