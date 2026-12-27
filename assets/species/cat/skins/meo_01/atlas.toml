@@ -1,0 +1,44 @@
+frame_width = 160
+frame_height = 148
+columns = 8
+climb_reach_ratio = 0.3500000238418579
+
+[animations.climb]
+start_frame = 0
+count = 4
+
+[animations.dragged]
+start_frame = 4
+count = 4
+
+[animations.fall_down]
+start_frame = 8
+count = 8
+
+[animations.grooming]
+start_frame = 16
+count = 8
+
+[animations.idle]
+start_frame = 24
+count = 4
+
+[animations.jump_up]
+start_frame = 28
+count = 8
+
+[animations.land]
+start_frame = 36
+count = 1
+
+[animations.run]
+start_frame = 37
+count = 8
+
+[animations.sleep]
+start_frame = 45
+count = 4
+
+[animations.walk]
+start_frame = 49
+count = 4
